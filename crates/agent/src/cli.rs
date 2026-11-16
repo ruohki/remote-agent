@@ -222,6 +222,9 @@ fn run_session_host(paths: &crate::config::Paths, login_window: bool, manual: bo
             #[cfg(windows)]
             {
                 let session = crate::platform::os_session_id();
+                // Before `run` chooses the UI: otherwise it can race the spawned listener and
+                // fall back to "no UI" (no chat, session bar or annotations) for its lifetime.
+                crate::app::remote::mark_host();
                 tokio::spawn(async move {
                     if let Err(e) = crate::app::remote::serve_host(session).await {
                         tracing::error!("UI link: {e:#}");

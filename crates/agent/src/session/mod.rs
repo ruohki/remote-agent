@@ -1519,12 +1519,24 @@ impl Session {
                 let tx = self.channel_tx.clone();
                 let sid = self.id.clone();
                 self.readers.push(tokio::spawn(async move {
+                    // The open event can go missing when SCTP is still settling as the channel
+                    // arrives; a message proves the channel is open, so start the transfer side
+                    // then instead of dropping requests until a session restart.
+                    let mut opened = false;
                     while let Some(ev) = dc.poll().await {
                         match ev {
                             DataChannelEvent::OnOpen => {
-                                let _ = tx.send(ChannelEvent::FilesOpen(Arc::clone(&dc)));
+                                if !opened {
+                                    opened = true;
+                                    let _ = tx.send(ChannelEvent::FilesOpen(Arc::clone(&dc)));
+                                }
                             }
                             DataChannelEvent::OnMessage(msg) => {
+                                if !opened {
+                                    opened = true;
+                                    tracing::info!(session = %sid, "files channel used before its open event");
+                                    let _ = tx.send(ChannelEvent::FilesOpen(Arc::clone(&dc)));
+                                }
                                 // Text frames are JSON control messages; binary frames are
                                 // chunks (version byte 1 first). A JSON frame always starts
                                 // with `{`, so the first byte disambiguates when the

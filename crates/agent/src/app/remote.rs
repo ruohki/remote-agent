@@ -149,6 +149,13 @@ static OVERRIDES_SINK: Mutex<Option<OverridesSink>> = Mutex::new(None);
 /// The last state a fresh UI process needs (it may start mid-session or after a restart).
 static REPLAY: Mutex<Vec<UiCommand>> = Mutex::new(Vec::new());
 
+/// Make this process a UI host *before* anything asks [`is_host`]: the session host picks its
+/// device-side UI (chat, session bar, annotations) once at startup, and [`serve_host`] runs on a
+/// spawned task that may start after that choice was made.
+pub fn mark_host() {
+    HOST_MODE.store(true, Ordering::SeqCst);
+}
+
 /// Whether this process forwards its app UI to a `ui` process.
 pub fn is_host() -> bool {
     HOST_MODE.load(Ordering::SeqCst)
