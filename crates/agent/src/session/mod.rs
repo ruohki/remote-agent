@@ -1092,6 +1092,29 @@ impl Session {
             Ok(handle) => self.indicator = Some(handle),
             Err(e) => tracing::warn!("session indicator unavailable: {e:#}"),
         }
+        // Debug builds: lines appended to this file arrive as if typed at the device (end-to-end
+        // tests of viewers' chat notifications without a person at the device).
+        #[cfg(debug_assertions)]
+        if let Some(path) = std::env::var_os("REMOTE_AGENT_DEBUG_CHAT_FILE") {
+            let tx = self.channel_tx.clone();
+            let path = PathBuf::from(path);
+            self.readers.push(tokio::spawn(async move {
+                let mut seen = std::fs::read_to_string(&path).map(|s| s.len()).unwrap_or(0);
+                loop {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    let Ok(all) = std::fs::read_to_string(&path) else { continue };
+                    if all.len() < seen {
+                        seen = 0;
+                    }
+                    for line in all[seen..].lines().filter(|l| !l.trim().is_empty()) {
+                        if tx.send(ChannelEvent::ChatFromDevice(line.to_string())).is_err() {
+                            return;
+                        }
+                    }
+                    seen = all.len();
+                }
+            }));
+        }
         // Chat window: created now, shown on the first message.
         let on_send: Arc<dyn Fn(String) + Send + Sync> = {
             let tx = self.channel_tx.clone();

@@ -111,6 +111,7 @@ objc2-screen-capture-kit = "0.3"
 objc2-app-kit = "0.3"
 objc2-web-kit = "0.3"
 block2 = "0.6"
+objc2-user-notifications = "0.3"
 dispatch2 = "0.3"
 core-foundation = "0.10"
 libc = "0.2"
@@ -118,6 +119,10 @@ libc = "0.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-service = "0.8"
 windows = { version = "0.62", features = [
+    "Foundation",
+    "Data_Xml_Dom",
+    "UI_Notifications",
+    "Win32_UI_Shell",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D10",

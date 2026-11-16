@@ -87,6 +87,14 @@ pub enum Command {
         #[arg(long)]
         skip_app: bool,
     },
+    /// Show a sample chat notification as the person at the device would see it (checks that
+    /// notifications reach this user; run it in the signed-in session).
+    #[command(hide = true)]
+    NotifyTest {
+        /// Message text.
+        #[arg(default_value = "This is how chat messages from your support technician appear.")]
+        text: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -181,6 +189,10 @@ pub fn run() -> Result<()> {
         Some(Command::Status) => crate::config::print_status(&paths),
         Some(Command::Doctor) => crate::platform::doctor(&paths),
         Some(Command::Reset) => crate::config::reset(&paths),
+        Some(Command::NotifyTest { text }) => match crate::app::notify_test(&text) {
+            0 => Ok(()),
+            code => std::process::exit(code),
+        },
         Some(Command::PrivacyProbe {
             display,
             json,

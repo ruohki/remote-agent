@@ -18,6 +18,25 @@
 mod annotate;
 mod bar;
 mod controller;
+mod notify;
+
+/// `remote-agent notify-test`: show one chat notification and report whether the OS took it.
+pub fn notify_test(text: &str) -> i32 {
+    crate::branding::reload();
+    notify::prepare();
+    // macOS asks for permission asynchronously on first use.
+    #[cfg(target_os = "macos")]
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    if notify::chat("Support technician", text) {
+        println!("notification shown");
+        // Keep the process (and the toast's click handler) alive for a moment.
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        0
+    } else {
+        eprintln!("notifications are not available here (unbundled build, denied, or unsupported)");
+        1
+    }
+}
 mod privacy;
 pub mod remote;
 

@@ -185,6 +185,7 @@ impl Controller {
     fn handle(&mut self, ev: AppEvent, target: &tao::event_loop::EventLoopWindowTarget<AppEvent>) {
         match ev {
             AppEvent::SessionStarted { operator } => {
+                super::notify::prepare();
                 self.session_active = true;
                 self.control_paused = false;
                 self.operator = operator.clone();
@@ -199,6 +200,7 @@ impl Controller {
                 ));
             }
             AppEvent::SessionEnded => {
+                super::notify::clear();
                 self.session_active = false;
                 self.control_paused = false;
                 if self.overlays.clear_all() {
@@ -218,7 +220,16 @@ impl Controller {
             AppEvent::Chat { from, text, ts_ms } => {
                 self.transcript.push((from, text.clone(), ts_ms));
                 self.eval(push_js(from, &text, ts_ms));
-                if matches!(from, ChatParty::Operator) {
+                // A notification instead of pulling the window to the front: the person at the
+                // device may be typing elsewhere. Opened as before when none can be shown.
+                let view = super::notify::ChatView {
+                    window_visible: self.window.is_visible(),
+                    window_focused: self.window.is_focused(),
+                    chat_screen: CURRENT_SCREEN.lock().as_str() == "chat",
+                };
+                if super::notify::should_notify(from, view)
+                    && !super::notify::chat(&self.operator, &text)
+                {
                     self.show(true);
                 }
             }
@@ -589,7 +600,7 @@ fn build_and_run(work: &mut Option<Worker>, opts: AppOptions) -> Result<i32> {
             Ok(IpcIn::Send { text }) => dispatch_send(text),
             Ok(IpcIn::Disconnect) => dispatch_disconnect(),
             Ok(IpcIn::PauseControl { paused }) => super::dispatch_pause(paused),
-            Ok(IpcIn::OpenScreen { .. }) => {}
+            Ok(IpcIn::OpenScreen { screen }) => *CURRENT_SCREEN.lock() = screen,
             Ok(IpcIn::SetOverrides { overrides }) => {
                 super::dispatch_overrides(overrides.into_local());
             }
@@ -816,6 +827,9 @@ fn build_and_run(work: &mut Option<Worker>, opts: AppOptions) -> Result<i32> {
     });
 }
 
+/// Screen the page shows (`chat`, `home`, …), as the page last reported it.
+static CURRENT_SCREEN: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
 /// JS → Rust IPC messages.
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -830,7 +844,6 @@ enum IpcIn {
         paused: bool,
     },
     OpenScreen {
-        #[allow(dead_code)]
         screen: String,
     },
     SetOverrides {
