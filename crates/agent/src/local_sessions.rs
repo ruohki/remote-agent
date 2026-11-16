@@ -91,8 +91,15 @@ impl LocalSessions {
     pub fn new(sink: HubSink, initial: AgentConfig, ui: UiDeps) -> Arc<Self> {
         let config = Arc::new(RwLock::new(initial));
         let media = Arc::new(SystemMedia);
-        let input: crate::session::InputFactory =
-            Arc::new(|| Ok(Box::new(Injector::new()?) as Box<dyn InputHandler>));
+        let input: crate::session::InputFactory = Arc::new(|| {
+            // Debug builds only: log input instead of moving this machine's real mouse and
+            // keyboard (end-to-end tests of viewers against a local agent).
+            #[cfg(debug_assertions)]
+            if std::env::var_os(crate::input::ENV_LOG_INPUT).is_some() {
+                return Ok(Box::new(crate::input::LoggingInput) as Box<dyn InputHandler>);
+            }
+            Ok(Box::new(Injector::new()?) as Box<dyn InputHandler>)
+        });
         let sessions = SessionManager::new(SessionDeps {
             media: media.clone(),
             input,
