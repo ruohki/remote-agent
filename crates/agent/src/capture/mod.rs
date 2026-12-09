@@ -63,6 +63,19 @@ pub trait Capturer: Send {
 
 /// Enumerate displays in a stable order (primary first).
 pub fn list_displays() -> Result<Vec<DisplayInfo>> {
+    // The synthetic source is one 1920×1080 display, whatever is attached (or asleep).
+    if synthetic::enabled() {
+        return Ok(vec![DisplayInfo {
+            index: 0,
+            name: "Synthetic".into(),
+            x: 0,
+            y: 0,
+            width: synthetic::WIDTH,
+            height: synthetic::HEIGHT,
+            scale: 1.0,
+            primary: true,
+        }]);
+    }
     #[cfg(target_os = "macos")]
     {
         macos::list_displays()

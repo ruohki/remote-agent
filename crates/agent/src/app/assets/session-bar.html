@@ -31,7 +31,11 @@
       .text b { font-weight: 650; }
       .text .sep { color: var(--muted); }
       .text .muted { color: var(--muted); }
-      .btn { border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 7px; padding: 4px 9px; font: inherit; font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+      .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 26px; border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 7px; padding: 0 9px; font: inherit; font-size: 11.5px; line-height: 1; cursor: pointer; white-space: nowrap; flex: 0 0 auto; }
+      .btn svg { width: 14px; height: 14px; flex: 0 0 auto; }
+      /* icon-only button (minimize): same height and border as the others */
+      .btn.icon { width: 26px; padding: 0; color: var(--muted); }
+      .btn.icon:hover { color: var(--text); }
       .btn:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
       .btn.danger { border-color: var(--danger); color: var(--danger); }
       .btn.danger:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
@@ -53,8 +57,6 @@
       body.confirming .confirm { display: flex; }
       body.confirming #end, body.confirming #pause, body.confirming #open { display: none; }
       .confirm .q { color: var(--danger); font-weight: 600; white-space: nowrap; }
-      .collapse { border: 0; background: transparent; color: var(--muted); width: 22px; height: 22px; border-radius: 6px; cursor: pointer; font-size: 14px; line-height: 1; padding: 0; flex: 0 0 auto; }
-      .collapse:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
       /* collapsed pill */
       .pill {
         position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
@@ -78,7 +80,7 @@
       <button class="btn warn" id="pause" title="Immediately block the technician's keyboard and mouse. Screen sharing, chat and on-screen annotations continue. Only you can resume. Shortcut: ⌥⌘P">Pause control</button>
       <button class="btn danger" id="end">End session</button>
       <span class="confirm"><span class="q">End session?</span><button class="btn danger" id="endYes">Confirm</button><button class="btn" id="endNo">Cancel</button></span>
-      <button class="collapse" id="collapse" title="Collapse" aria-label="Collapse">⌄</button>
+      <button class="btn icon" id="collapse" title="Minimize to a bubble" aria-label="Minimize"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3.5 10.5h9"/></svg></button>
     </div>
     <div class="pill" id="pill" title="Support session active — click to expand">
       <div class="logo" id="pillLogo"></div>

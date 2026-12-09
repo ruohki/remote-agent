@@ -21,6 +21,8 @@
 pub mod cursor;
 #[path = "windows/d3d.rs"]
 pub mod d3d;
+#[path = "windows/gdi.rs"]
+pub mod gdi;
 
 use super::{CaptureConfig, Capturer, Frame, FrameData};
 use anyhow::{anyhow, bail, Context, Result};
@@ -53,8 +55,14 @@ const MONITORINFOF_PRIMARY: u32 = 1;
 /// Number of pooled frame textures. The encoder consumes a frame before the next one is
 /// captured, but two keep a still-referenced frame from being overwritten.
 const POOL_SIZE: usize = 2;
-/// How often to retry re-creating the duplication after `DXGI_ERROR_ACCESS_LOST`.
-const ACCESS_LOST_RETRIES: u32 = 3;
+/// How long a desktop switch (sign-in, lock, UAC's secure desktop, Ctrl+Alt+Del) may keep the
+/// screen uncapturable before it counts as a capture failure. The switch usually settles in a
+/// few hundred milliseconds, but UAC's fade to the secure desktop and back can take seconds on
+/// a loaded or GPU-less machine. Until then the capturer reports "no new frame", not an error:
+/// errors make the pipeline rebuild itself, and enough rebuilds end the session.
+pub(crate) const DESKTOP_SWITCH_GRACE: Duration = Duration::from_secs(10);
+/// Pause between attempts to re-create the duplication while a desktop switch settles.
+const SWITCH_RETRY: Duration = Duration::from_millis(100);
 
 // ─── Texture handle ─────────────────────────────────────────────────────────────────────
 
@@ -259,6 +267,9 @@ struct DxgiCapturer {
     show_cursor: bool,
     min_interval: Duration,
     last_frame_at: Option<Instant>,
+    /// When the duplication was lost (desktop switch, mode change) and no frame has been
+    /// acquired since. Kept across `next_frame` calls: a switch outlasts one call's timeout.
+    lost_since: Option<Instant>,
     stopped: bool,
 }
 
@@ -284,6 +295,7 @@ impl DxgiCapturer {
             show_cursor: cfg.show_cursor,
             min_interval: Duration::from_secs_f64(1.0 / cfg.max_fps.max(1) as f64),
             last_frame_at: None,
+            lost_since: None,
             stopped: false,
         };
         let (w, h) = me.open_duplication()?;
@@ -295,6 +307,11 @@ impl DxgiCapturer {
     /// (Re)create the duplication and return the output size it reports.
     fn open_duplication(&mut self) -> Result<(u32, u32)> {
         self.duplication = None;
+        // The sign-in screen, lock screen and UAC prompts are other desktops; duplication only
+        // works from a thread attached to the one currently receiving input.
+        if let Some(desktop) = crate::platform::windows_desktop::follow_input_desktop() {
+            tracing::info!(%desktop, "capture follows the input desktop");
+        }
         // SAFETY: the device lives on the output's adapter (see d3d::for_monitor).
         let dup = unsafe { self.output.DuplicateOutput(&self.device.device) }
             .context("IDXGIOutput1::DuplicateOutput (is another duplication session active, or is the desktop not accessible from this session?)")?;
@@ -434,13 +451,28 @@ impl Capturer for DxgiCapturer {
                 std::thread::sleep((next - now).min(timeout));
             }
         }
-        let mut access_lost = 0;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if self.duplication.is_none() {
-                let (w, h) = self
-                    .open_duplication()
-                    .context("re-creating desktop duplication")?;
+                let (w, h) = match self.open_duplication() {
+                    Ok(size) => size,
+                    // Mid-switch the new desktop refuses duplication (OpenInputDesktop or
+                    // DuplicateOutput fail) until the switch settles.
+                    Err(e) => {
+                        let since = *self.lost_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() > DESKTOP_SWITCH_GRACE {
+                            return Err(e.context(format!(
+                                "re-creating desktop duplication (screen uncapturable for {:.1}s)",
+                                since.elapsed().as_secs_f32()
+                            )));
+                        }
+                        tracing::debug!("re-creating desktop duplication: {e:#}");
+                        if !sleep_before(deadline, SWITCH_RETRY) {
+                            return Ok(None);
+                        }
+                        continue;
+                    }
+                };
                 if (w, h) != (self.width, self.height) {
                     bail!(
                         "display mode changed ({}x{} → {w}x{h}); capturer must be re-created",
@@ -452,22 +484,37 @@ impl Capturer for DxgiCapturer {
             }
             match self.acquire(remaining)? {
                 AcquireResult::Frame(frame) => {
+                    if let Some(since) = self.lost_since.take() {
+                        tracing::info!(
+                            "desktop duplication back after {} ms",
+                            since.elapsed().as_millis()
+                        );
+                    }
                     self.last_frame_at = Some(Instant::now());
                     return Ok(Some(frame));
                 }
                 AcquireResult::Timeout => return Ok(None),
                 AcquireResult::Retry => continue,
                 AcquireResult::AccessLost => {
-                    access_lost += 1;
-                    if access_lost > ACCESS_LOST_RETRIES {
-                        bail!("desktop duplication access lost repeatedly");
-                    }
-                    tracing::info!(
-                        "desktop duplication access lost; re-creating (attempt {access_lost})"
-                    );
                     self.duplication = None;
+                    match self.lost_since {
+                        None => {
+                            tracing::info!("desktop duplication access lost; re-creating");
+                            self.lost_since = Some(Instant::now());
+                        }
+                        // Re-created, then lost again before a single frame: still switching.
+                        Some(since) if since.elapsed() > DESKTOP_SWITCH_GRACE => {
+                            bail!(
+                                "desktop duplication access lost repeatedly for {:.1}s",
+                                since.elapsed().as_secs_f32()
+                            );
+                        }
+                        Some(_) => {}
+                    }
                     // Give the desktop switch / mode change a moment to settle.
-                    std::thread::sleep(Duration::from_millis(100));
+                    if !sleep_before(deadline, SWITCH_RETRY) {
+                        return Ok(None);
+                    }
                 }
             }
         }
@@ -484,14 +531,37 @@ impl Capturer for DxgiCapturer {
     }
 }
 
+/// Sleep `pause` if that ends before `deadline`; otherwise sleep until the deadline and return
+/// `false` (the caller's time is up).
+fn sleep_before(deadline: Instant, pause: Duration) -> bool {
+    let now = Instant::now();
+    if now + pause >= deadline {
+        std::thread::sleep(deadline.saturating_duration_since(now));
+        return false;
+    }
+    std::thread::sleep(pause);
+    true
+}
+
 pub fn create(cfg: &CaptureConfig) -> Result<Box<dyn Capturer>> {
     let entries = enumerate()?;
     let entry = entries
         .into_iter()
         .find(|e| e.info.index == cfg.display_index)
         .ok_or_else(|| anyhow!("display index {} does not exist", cfg.display_index))?;
-    let (dev, output) = d3d::for_monitor(entry.handle)?;
-    let capturer = DxgiCapturer::new(dev, output, cfg)?;
+    // Desktop duplication first; GDI when this display has no Direct3D 11 device (virtual
+    // machines without a 3D adapter, some remote sessions) or duplication is refused.
+    let dxgi = d3d::for_monitor(entry.handle)
+        .and_then(|(dev, output)| DxgiCapturer::new(dev, output, cfg));
+    let capturer = match dxgi {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("desktop duplication unavailable ({e:#}); falling back to GDI capture");
+            let mut display = entry.info.clone();
+            display.index = cfg.display_index;
+            return Ok(Box::new(gdi::GdiCapturer::new(&display, cfg)?));
+        }
+    };
     tracing::info!(
         display = cfg.display_index,
         width = capturer.width,

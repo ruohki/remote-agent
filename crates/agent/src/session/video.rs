@@ -323,6 +323,11 @@ struct Worker {
     window_capture_to_encoded_ms: f32,
     window_encode_ms: f32,
     window_keyframes: u32,
+    /// Windows: last desktop-switch epoch seen, and when to repeat the switch keyframe.
+    #[cfg(target_os = "windows")]
+    desktop_epoch: u64,
+    #[cfg(target_os = "windows")]
+    repeat_keyframe_at: Option<Instant>,
     window_idle_refreshes: u32,
     /// A change frame was sent and its follow-up frame has not been produced yet.
     follow_up_pending: bool,
@@ -332,11 +337,18 @@ struct Worker {
 }
 
 /// After this many consecutive capture/encode failures the pipeline is recreated; after
-/// that many recreation failures it gives up.
+/// [`MAX_REOPEN_ATTEMPTS`] recreations without a frame getting through in between it gives up.
 const MAX_CONSECUTIVE_ERRORS: u32 = 5;
 /// Attempts to open capturer + encoder when a session starts.
 const OPEN_ATTEMPTS: u32 = 3;
 const MAX_REOPEN_ATTEMPTS: u32 = 3;
+
+/// Pause before the `attempt`-th recreation in a row (1-based): 0.5 s, 1 s, 1.5 s. A failed
+/// recreation leaves a stopped capturer that fails at once, so without growing pauses the
+/// remaining attempts would be spent within a second.
+fn reopen_backoff(attempt: u32) -> Duration {
+    Duration::from_millis(500 * u64::from(attempt.max(1)))
+}
 
 /// `(capturer, encoder, width, height)` returned by [`Worker::open_devices`].
 type OpenedDevices = (Box<dyn Capturer>, Box<dyn Encoder>, u32, u32);
@@ -390,6 +402,10 @@ impl Worker {
             window_capture_to_encoded_ms: 0.0,
             window_encode_ms: 0.0,
             window_keyframes: 0,
+            #[cfg(target_os = "windows")]
+            desktop_epoch: crate::platform::windows_desktop::switch_epoch(),
+            #[cfg(target_os = "windows")]
+            repeat_keyframe_at: None,
             window_idle_refreshes: 0,
             follow_up_pending: false,
             encoded_total: 0,
@@ -650,7 +666,7 @@ impl Worker {
                             )));
                             return;
                         }
-                        std::thread::sleep(Duration::from_millis(250));
+                        std::thread::sleep(reopen_backoff(reopen_attempts));
                         if let Err(e) = self.reopen(&event_tx) {
                             tracing::warn!("reopening capture failed: {e:#}");
                         }
@@ -661,6 +677,21 @@ impl Worker {
                 }
             };
 
+            // A desktop switch replaces the whole picture: keyframe now and once more a second
+            // later, so a viewer that lost part of the first one does not freeze on the old
+            // desktop until it asks.
+            #[cfg(target_os = "windows")]
+            {
+                let epoch = crate::platform::windows_desktop::switch_epoch();
+                if epoch != self.desktop_epoch {
+                    self.desktop_epoch = epoch;
+                    keyframe.store(true, Ordering::Relaxed);
+                    self.repeat_keyframe_at = Some(Instant::now() + Duration::from_millis(1200));
+                } else if self.repeat_keyframe_at.is_some_and(|t| Instant::now() >= t) {
+                    self.repeat_keyframe_at = None;
+                    keyframe.store(true, Ordering::Relaxed);
+                }
+            }
             let force = keyframe.swap(false, Ordering::Relaxed);
             let frame = match frame {
                 Some(f) => {
@@ -721,6 +752,12 @@ impl Worker {
             }
 
             self.encode_and_send(frame, force, false, &frame_tx, &keyframe);
+            // A frame captured and encoded: the pipeline works again. The reopen budget is
+            // for failures in a row; sessions outlive any number of recovered ones (every
+            // desktop switch — sign-in, lock, each UAC prompt — may cost a reopen).
+            if self.consecutive_encode_errors == 0 {
+                reopen_attempts = 0;
+            }
 
             // An encoder that keeps rejecting frames is as fatal as a dead capturer, and
             // rebuilding it is the only recovery we have (a lost D3D device, an MFT wedged
@@ -734,7 +771,7 @@ impl Worker {
                     return;
                 }
                 tracing::warn!("encoder keeps failing; reopening the pipeline");
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(reopen_backoff(reopen_attempts));
                 if let Err(e) = self.reopen(&event_tx) {
                     tracing::warn!("reopening after encode failures: {e:#}");
                 }

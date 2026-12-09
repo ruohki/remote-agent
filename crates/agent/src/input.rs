@@ -22,6 +22,29 @@ use std::collections::{HashMap, HashSet};
 /// remote input (macOS: `kCGEventSourceUserData`; Windows: `dwExtraInfo`). "RMTINJ1".
 pub const INJECTED_EVENT_MARKER: i64 = 0x52_4d_54_49_4e_4a_31;
 
+/// Debug builds: with this variable set, input events are logged instead of injected.
+#[cfg(debug_assertions)]
+pub const ENV_LOG_INPUT: &str = "REMOTE_AGENT_LOG_INPUT";
+
+/// Logs every event at `info` and injects nothing (see [`ENV_LOG_INPUT`]).
+#[cfg(debug_assertions)]
+pub struct LoggingInput;
+
+#[cfg(debug_assertions)]
+impl InputHandler for LoggingInput {
+    fn set_display(&mut self, d: &DisplayInfo, video_size: (u32, u32)) {
+        let index = d.index;
+        tracing::info!("input (logged): display {index} video {video_size:?}");
+    }
+    fn handle(&mut self, event: InputEvent) -> Result<()> {
+        tracing::info!("input (logged): {event:?}");
+        Ok(())
+    }
+    fn release_all(&mut self) {
+        tracing::info!("input (logged): release all");
+    }
+}
+
 /// Something that can apply input events (the real injector or a test double).
 pub trait InputHandler: Send {
     /// Display the operator is looking at, and the size of the encoded picture the browser's
@@ -382,6 +405,9 @@ impl InputHandler for Injector {
         if !self.enabled {
             return Ok(());
         }
+        // Injected input only reaches the desktop the calling thread is attached to.
+        #[cfg(target_os = "windows")]
+        crate::platform::windows_desktop::follow_input_desktop();
         match event {
             InputEvent::MouseMove { x, y } => {
                 let display = self
