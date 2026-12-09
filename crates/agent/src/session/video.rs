@@ -337,11 +337,18 @@ struct Worker {
 }
 
 /// After this many consecutive capture/encode failures the pipeline is recreated; after
-/// that many recreation failures it gives up.
+/// [`MAX_REOPEN_ATTEMPTS`] recreations without a frame getting through in between it gives up.
 const MAX_CONSECUTIVE_ERRORS: u32 = 5;
 /// Attempts to open capturer + encoder when a session starts.
 const OPEN_ATTEMPTS: u32 = 3;
 const MAX_REOPEN_ATTEMPTS: u32 = 3;
+
+/// Pause before the `attempt`-th recreation in a row (1-based): 0.5 s, 1 s, 1.5 s. A failed
+/// recreation leaves a stopped capturer that fails at once, so without growing pauses the
+/// remaining attempts would be spent within a second.
+fn reopen_backoff(attempt: u32) -> Duration {
+    Duration::from_millis(500 * u64::from(attempt.max(1)))
+}
 
 /// `(capturer, encoder, width, height)` returned by [`Worker::open_devices`].
 type OpenedDevices = (Box<dyn Capturer>, Box<dyn Encoder>, u32, u32);
@@ -659,7 +666,7 @@ impl Worker {
                             )));
                             return;
                         }
-                        std::thread::sleep(Duration::from_millis(250));
+                        std::thread::sleep(reopen_backoff(reopen_attempts));
                         if let Err(e) = self.reopen(&event_tx) {
                             tracing::warn!("reopening capture failed: {e:#}");
                         }
@@ -745,6 +752,12 @@ impl Worker {
             }
 
             self.encode_and_send(frame, force, false, &frame_tx, &keyframe);
+            // A frame captured and encoded: the pipeline works again. The reopen budget is
+            // for failures in a row; sessions outlive any number of recovered ones (every
+            // desktop switch — sign-in, lock, each UAC prompt — may cost a reopen).
+            if self.consecutive_encode_errors == 0 {
+                reopen_attempts = 0;
+            }
 
             // An encoder that keeps rejecting frames is as fatal as a dead capturer, and
             // rebuilding it is the only recovery we have (a lost D3D device, an MFT wedged
@@ -758,7 +771,7 @@ impl Worker {
                     return;
                 }
                 tracing::warn!("encoder keeps failing; reopening the pipeline");
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(reopen_backoff(reopen_attempts));
                 if let Err(e) = self.reopen(&event_tx) {
                     tracing::warn!("reopening after encode failures: {e:#}");
                 }

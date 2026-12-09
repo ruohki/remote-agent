@@ -34,6 +34,8 @@ pub struct GdiCapturer {
     /// and the encoder's idle refresh fed).
     refresh: Duration,
     last_delivered: Option<Instant>,
+    /// When blits started failing (mid desktop switch) with no successful one since.
+    failing_since: Option<Instant>,
     stopped: bool,
 }
 
@@ -100,6 +102,7 @@ impl GdiCapturer {
                 last_capture: None,
                 refresh: Duration::from_secs(1),
                 last_delivered: None,
+                failing_since: None,
                 stopped: false,
             })
         }
@@ -169,7 +172,20 @@ impl Capturer for GdiCapturer {
                 }
             }
             self.last_capture = Some(Instant::now());
-            self.grab()?;
+            if let Err(e) = self.grab() {
+                // A desktop switch makes the screen DC unreadable for a moment; that is "no
+                // new frame", not a failure, unless it lasts.
+                let since = *self.failing_since.get_or_insert_with(Instant::now);
+                if since.elapsed() > super::DESKTOP_SWITCH_GRACE {
+                    return Err(e);
+                }
+                tracing::debug!("GDI capture: {e:#}");
+                if Instant::now() >= deadline {
+                    return Ok(None);
+                }
+                continue;
+            }
+            self.failing_since = None;
             let len = self.width as usize * self.height as usize * 4;
             // SAFETY: the DIB section holds exactly `len` bytes (32 bpp, top-down).
             let pixels = unsafe { std::slice::from_raw_parts(self.bits, len) };
