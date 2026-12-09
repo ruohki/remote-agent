@@ -63,12 +63,12 @@ mod imp {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::Foundation::TypedEventHandler;
-    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
         REG_OPTION_NON_VOLATILE, REG_SZ,
     };
     use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
     /// Identity the toasts are shown under (name and icon registered per user below).
     const AUMID: &str = "RemoteAgent.Chat";
@@ -294,7 +294,8 @@ mod imp {
         content.setBody(&NSString::from_str(body));
         content.setSound(Some(&UNNotificationSound::defaultSound()));
         let id = NSString::from_str(&uuid::Uuid::new_v4().to_string());
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
+        let request =
+            UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
         UNUserNotificationCenter::currentNotificationCenter()
             .addNotificationRequest_withCompletionHandler(&request, None);
         true
@@ -333,7 +334,10 @@ mod tests {
         assert!(!should_notify(ChatParty::Operator, view(true, true, true)));
         assert!(should_notify(ChatParty::Operator, view(true, true, false))); // another tab
         assert!(should_notify(ChatParty::Operator, view(true, false, true))); // behind other windows
-        assert!(should_notify(ChatParty::Operator, view(false, false, false))); // tray only
+        assert!(should_notify(
+            ChatParty::Operator,
+            view(false, false, false)
+        )); // tray only
         assert!(!should_notify(ChatParty::Device, view(false, false, false))); // own lines
     }
 

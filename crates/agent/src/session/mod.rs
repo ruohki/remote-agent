@@ -1102,12 +1102,17 @@ impl Session {
                 let mut seen = std::fs::read_to_string(&path).map(|s| s.len()).unwrap_or(0);
                 loop {
                     tokio::time::sleep(Duration::from_millis(300)).await;
-                    let Ok(all) = std::fs::read_to_string(&path) else { continue };
+                    let Ok(all) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
                     if all.len() < seen {
                         seen = 0;
                     }
                     for line in all[seen..].lines().filter(|l| !l.trim().is_empty()) {
-                        if tx.send(ChannelEvent::ChatFromDevice(line.to_string())).is_err() {
+                        if tx
+                            .send(ChannelEvent::ChatFromDevice(line.to_string()))
+                            .is_err()
+                        {
                             return;
                         }
                     }
